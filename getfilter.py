@@ -1,118 +1,112 @@
-import requests
 import os
 from dotenv import load_dotenv
-from getpass import getpass
+from supabase import create_client, Client
 import json
 
-load_dotenv()
+def main():
+    # 1. Load environment variables
+    load_dotenv()
 
-# --- CONFIGURATION ---
-SUPABASE_URL = os.getenv("SUPABASE_URL").replace("/biomass_harvest", "")  # Base URL
-SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY")
+    # Get base URL without the table path
+    base_url: str = os.getenv("SUPABASE_URL")
+    if base_url and "/rest/v1/" in base_url:
+        parts = base_url.split("/rest/v1/")
+        if len(parts) > 0:
+            base_url = parts[0]
+    elif base_url and base_url.endswith("/"):
+        base_url = base_url.rstrip("/")
 
-def authenticate_user():
-    """
-    Prompts user for credentials and authenticates with Supabase.
-    Returns the access token for authenticated requests.
-    """
-    print("🔐 Supabase Authentication Required (RLS Enabled)")
-    print("-" * 50)
+    anon_key: str = os.getenv("SUPABASE_ANON_KEY")
+    service_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY")  # Optional
 
-    email = input("Email: ")
-    password = getpass("Password: ")
+    if not base_url:
+        print("❌ Error: SUPABASE_URL not found in .env file.")
+        return
 
-    auth_url = f"{SUPABASE_URL}/auth/v1/token?grant_type=password"
+    if not anon_key:
+        print("❌ Error: SUPABASE_ANON_KEY not found in .env file.")
+        return
 
-    headers = {
-        "apikey": SUPABASE_ANON_KEY,
-        "Content-Type": "application/json"
-    }
+    # Debug output
+    print(f"📍 Base URL: {base_url}")
 
-    payload = {
-        "email": email,
-        "password": password
-    }
+    print("=" * 60)
+    print("SUPABASE FILTER TABLE ACCESS")
+    print("=" * 60)
+    print("\nAuthentication Options:")
+    print("1. Service Role Key (Bypass RLS - Admin access)")
+    print("2. Email/Password (User authentication)")
+    print("3. Access Token (If you have one)")
 
-    print("\n🔄 Authenticating...")
+    choice = input("\nSelect authentication method (1, 2, or 3): ").strip()
 
     try:
-        response = requests.post(auth_url, headers=headers, json=payload)
-        response.raise_for_status()
+        if choice == "1":
+            # Use service role key to bypass RLS
+            if not service_key:
+                print("\n⚠️ SUPABASE_SERVICE_ROLE_KEY not found in .env file.")
+                print("\nTo use this method:")
+                print("1. Go to your Supabase project settings")
+                print("2. Navigate to API settings")
+                print("3. Copy the 'service_role' key (NOT the anon key)")
+                print("4. Add it to your .env file as: SUPABASE_SERVICE_ROLE_KEY=\"your_key\"")
+                return
 
-        auth_data = response.json()
-        access_token = auth_data.get("access_token")
+            print("\n🔑 Using Service Role Key (Admin Access)...")
+            supabase: Client = create_client(base_url, service_key)
 
-        if access_token:
-            print("✅ Authentication successful!\n")
-            return access_token
+        elif choice == "2":
+            # Email/Password authentication
+            print("\n🔐 Email/Password Login")
+            print("-" * 40)
+            email = input("Email: ")
+            import getpass
+            password = getpass.getpass("Password: ")
+
+            supabase: Client = create_client(base_url, anon_key)
+
+            response = supabase.auth.sign_in_with_password({
+                "email": email,
+                "password": password
+            })
+
+            user = response.user
+            print(f"\n✅ Login successful! Welcome, {user.email}")
+            print(f"User ID: {user.id}")
+
+        elif choice == "3":
+            # Manual access token
+            print("\n🎫 Using Access Token")
+            print("-" * 40)
+            access_token = input("Paste your access token: ").strip()
+
+            supabase: Client = create_client(base_url, anon_key)
+            supabase.auth.set_session(access_token, "")  # Set the token manually
+
         else:
-            print("❌ Authentication failed: No access token received")
-            return None
+            print("❌ Invalid choice. Please run again and select 1, 2, or 3.")
+            return
 
-    except requests.exceptions.HTTPError as e:
-        print(f"❌ Authentication failed: {e}")
-        if e.response.status_code == 400:
-            print("   Invalid email or password.")
-        return None
-    except Exception as e:
-        print(f"❌ Error during authentication: {e}")
-        return None
+        # Fetch data from the filters.filter table
+        print("\n🛰️ Fetching data from 'filters.filter' table...")
+        data = supabase.schema("filters").table("filter").select("*").execute()
 
-def fetch_filter_data(access_token):
-    """
-    Fetches data from the filters.filter table using authenticated access.
-
-    Args:
-        access_token: JWT token from Supabase authentication
-    """
-    filter_url = f"{SUPABASE_URL}/rest/v1/filter"  # Assuming table name is 'filter' in 'filters' schema
-
-    headers = {
-        "apikey": SUPABASE_ANON_KEY,
-        "Authorization": f"Bearer {access_token}",  # Use user's access token for RLS
-        "Content-Type": "application/json"
-    }
-
-    print("🛰️ Fetching data from filters.filter table...")
-
-    try:
-        response = requests.get(filter_url, headers=headers)
-        response.raise_for_status()
-
-        data = response.json()
-
-        if data:
-            print(f"✅ Successfully fetched {len(data)} record(s)\n")
-            print("=" * 60)
+        if data.data:
+            print(f"\n✅ Successfully fetched {len(data.data)} record(s)")
+            print("\n" + "=" * 60)
             print("FILTER DATA:")
             print("=" * 60)
-            print(json.dumps(data, indent=2))
-            return data
+            print(json.dumps(data.data, indent=2))
         else:
-            print("⚠️ No data found in filters.filter table")
-            return []
+            print("\n⚠️ No data found in 'filter' table")
+            print("   (Table might be empty or RLS policies are blocking access)")
 
-    except requests.exceptions.HTTPError as e:
-        print(f"❌ Failed to fetch data: {e}")
-        if e.response.status_code == 401:
-            print("   Authentication token may have expired or is invalid.")
-        elif e.response.status_code == 404:
-            print("   Table 'filter' not found. Check table name in Supabase.")
-        return None
     except Exception as e:
-        print(f"❌ Error fetching data: {e}")
-        return None
+        print(f"\n❌ Error: {e}")
+        print("\nTroubleshooting:")
+        print("• Ensure the 'filters.filter' table exists in your database")
+        print("• Check RLS policies on the 'filters' schema allow your user to SELECT data")
+        print("• Verify your credentials are correct")
 
-# --- MAIN EXECUTION ---
 if __name__ == "__main__":
-    # Step 1: Authenticate
-    access_token = authenticate_user()
-
-    if access_token:
-        # Step 2: Fetch filter data
-        filter_data = fetch_filter_data(access_token)
-
-        if filter_data is not None:
-            print(f"\n📊 Total records retrieved: {len(filter_data)}")
-    else:
-        print("\n⛔ Cannot proceed without authentication.")
+    main()
