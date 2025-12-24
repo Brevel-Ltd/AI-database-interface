@@ -2,72 +2,59 @@ import requests
 import pandas as pd
 import google.generativeai as genai
 from datetime import datetime, timedelta
-import time
+import os
+from dotenv import load_dotenv
+load_dotenv()
 # --- CONFIGURATION ---
-# Supabase Details
-SUPABASE_URL = "https://mdqnqnyxevocsuaatmpz.supabase.co/rest/v1/biomass_harvest"
+SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_ANON_KEY = "sb_publishable_1vMdTXfVMFG9PDa9ZsBwow_kTQgIJAN"
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# Gemini Details (Get yours at https://aistudio.google.com/)
-GEMINI_API_KEY = "AIzaSyDHA2sQL_pApH3GgKA1OP7kJrcR3MJu6bY"
-
-# Setup Gemini
 genai.configure(api_key=GEMINI_API_KEY)
-model = genai.GenerativeModel('gemini-3-pro-preview')
 
-def fetch_supabase_data():
-    """Fetches the last 48 hours of harvest data."""
-    two_days_ago = (datetime.now() - timedelta(hours=20)).isoformat()
+# 1. The Tool Function (Gemini will decide the 'hours_back' and 'columns')
+def fetch_biomass_data(hours_back: int, columns: list = None):
+    """
+    Fetches sensor data from the biomass_harvest table.
+    Args:
+        hours_back: Number of hours of history to fetch based on user request.
+        columns: List of specific columns to retrieve.
+    """
+    if not columns:
+        columns = ["date_time", "harvest_temperature", "harvest_ph", "turbidity"]
     
-    headers = {
-        "apikey": SUPABASE_ANON_KEY,
-        "Authorization": f"Bearer {SUPABASE_ANON_KEY}"
-    }
+    start_time = (datetime.now() - timedelta(hours=hours_back)).isoformat()
+    
+    headers = {"apikey": SUPABASE_ANON_KEY, "Authorization": f"Bearer {SUPABASE_ANON_KEY}"}
     params = {
-        "select": "date_time,harvest_temperature,harvest_ph,turbidity,permeate_flow",
-        "date_time": f"gte.{two_days_ago}",
+        "select": ",".join(columns),
+        "date_time": f"gte.{start_time}",
         "order": "date_time.asc"
     }
 
-    print("🛰️ Fetching data from Supabase...")
+    print(f"🛰️ ACTION: AI requested last {hours_back} hours of data.")
     response = requests.get(SUPABASE_URL, headers=headers, params=params)
-    response.raise_for_status()
     return response.json()
 
-def analyze_with_gemini(data):
-    """Sends the data to Gemini for analysis."""
-    # Convert list to a readable text format for the AI
-    df = pd.DataFrame(data)
-    data_summary = df.to_string(index=False)
+# 2. Setup the Model with System Instructions
+# IMPORTANT: We tell the AI what "Today" is so it can calculate time.
+current_time_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    prompt = f"""
-    You are an expert bioprocess engineer. I am providing you with harvest filtration data 
-    from the last 6 hours. Please analyze it for the following:
-    
-    1. Trends: Are there any concerning spikes in temperature or turbidity?
-    2. Efficiency: Is the permeate flow stable or decreasing (indicating fouling)?
-    3. Summary: Give me a 3-sentence executive summary of the process health.
+model = genai.GenerativeModel(
+    model_name='gemini-1.5-flash', # Switching to 1.5-flash often avoids the 'limit 0' error on free tier
+    tools=[fetch_biomass_data],
+    system_instruction=f"You are a bioprocess assistant. The current time is {current_time_str}. "
+                       "Use the fetch_biomass_data tool to get data based on user questions."
+)
 
-    DATA:
-    {data_summary}
-    """
+chat = model.start_chat(enable_automatic_function_calling=True)
 
-    print("🤖 Sending data to Gemini for analysis...")
-    response = model.generate_content(prompt)
-    return response.text
-
-# --- EXECUTION ---
+# 3. Test the AI's Decision Making
+user_query = "What was the average harvest temp in the last day?" 
+print(f"User: {user_query}")
 
 try:
-    harvest_data = fetch_supabase_data()
-    
-    if not harvest_data:
-        print("❌ No data found for the last 48 hours.")
-    else:
-        analysis = analyze_with_gemini(harvest_data)
-        print("\n--- GEMINI ANALYSIS REPORT ---")
-        print(analysis)
-
+    response = chat.send_message(user_query)
+    print(f"\nGemini: {response.text}")
 except Exception as e:
-    print(f"⚠️ Error: {e}")
-
+    print(f"\n❌ Error: {e}")
